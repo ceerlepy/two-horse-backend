@@ -1,4 +1,5 @@
 import { findNextDayRace } from "../tjk/next-day-service";
+import { TjkGate, openTjkGate, runThroughGate, tjkPausedUntil } from "../acquisition/tjk-pause";
 import type {
   Env
 } from "../env";
@@ -24,8 +25,9 @@ export const TRAINING_CONFIG = {
    * per day are plenty to pick up a late entry. */
   refreshAfterMinutes: 360,
   retryFailedAfterMinutes: 30,
-  batchSize: 6,
-  concurrency: 3,
+  /* Small batches: TJK rate-limits bursts (429 since 17 Dec 2026). */
+  batchSize: 3,
+  concurrency: 1,
   cronFetchTimeoutMs: 60_000,
   onDemandFetchTimeoutMs: 15_000
 } as const;
@@ -146,7 +148,8 @@ async function markFailure(
 export async function refreshRaceTraining(
   env: Env,
   race: TrainingRace,
-  timeoutMs: number = TRAINING_CONFIG.cronFetchTimeoutMs
+  timeoutMs: number = TRAINING_CONFIG.cronFetchTimeoutMs,
+  gate: TjkGate | null = null
 ): Promise<{ horses: RunnerTraining[]; fetchedAt: string } | null> {
   try {
     const horses = await fetchRace(race, timeoutMs);
@@ -154,6 +157,7 @@ export async function refreshRaceTraining(
     return { horses, fetchedAt };
   } catch (error) {
     await markFailure(env, race, error);
+    await (gate ?? new TjkGate(env)).report(error);
     return null;
   }
 }
@@ -207,26 +211,25 @@ export async function trainingRaceCandidates(
 
 export async function refreshTrainingIfDue(
   env: Env
-): Promise<{ attempted: number; succeeded: number }> {
+): Promise<{ attempted: number; succeeded: number; paused?: boolean }> {
+  const gate = await openTjkGate(env);
+  if (!gate) return { attempted: 0, succeeded: 0, paused: true };
+
   const candidates = await trainingRaceCandidates(env);
-  let cursor = 0;
   let succeeded = 0;
 
-  async function worker(): Promise<void> {
-    while (cursor < candidates.length) {
-      const race = candidates[cursor++];
-      if (await refreshRaceTraining(env, race)) succeeded++;
+  const attempted = await runThroughGate(
+    gate,
+    candidates,
+    TRAINING_CONFIG.concurrency,
+    async race => {
+      if (await refreshRaceTraining(env, race, TRAINING_CONFIG.cronFetchTimeoutMs, gate)) {
+        succeeded++;
+      }
     }
-  }
-
-  await Promise.all(
-    Array.from(
-      { length: Math.min(TRAINING_CONFIG.concurrency, candidates.length) },
-      () => worker()
-    )
   );
 
-  return { attempted: candidates.length, succeeded };
+  return { attempted, succeeded };
 }
 
 
@@ -299,7 +302,7 @@ export async function getRaceTraining(
     Date.now() - Date.parse(state.last_attempt_at) <
       TRAINING_CONFIG.retryFailedAfterMinutes * 60_000;
 
-  if (recentlyFailed) {
+  if (recentlyFailed || (await tjkPausedUntil(env))) {
     return { ...base, status: "unavailable", fetchedAt: null, horses: [] };
   }
 
