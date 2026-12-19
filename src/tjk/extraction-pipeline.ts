@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import type { TjkProgramInput } from "../types/models";
 import { TJK_BROWSER_USER_AGENT } from "../acquisition/http";
+import { browserTjkHtml, httpThenBrowserOn429 } from "../acquisition/tjk-rate-limit";
 
 import {
   discoverDomesticMeetingNames,
@@ -443,6 +444,36 @@ function recursivelyFindHtml(value: any): string | null {
   }
 
   return null;
+}
+
+/*
+ * Next-day pages: HTTP with the browser UA, and one Browser Run /content
+ * fetch only when TJK answers 429 (see acquisition/tjk-rate-limit.ts).
+ */
+async function nextDayHtml(
+  env: Env,
+  url: string
+): Promise<HttpHtmlResult> {
+  return httpThenBrowserOn429(
+    () =>
+      httpHtml(
+        url,
+        TJK_BROWSER_USER_AGENT
+      ),
+    async () => {
+      const document =
+        await browserTjkHtml(env, url);
+
+      return {
+        html: document.html,
+        requestedUrl: url,
+        finalUrl: url,
+        status: 200,
+        contentType: "text/html",
+        bodyLength: document.html.length
+      };
+    }
+  );
 }
 
 async function scrapeHtml(
@@ -1337,14 +1368,15 @@ export async function extractTjkProgramWithFallbacks(
  * AGF until race morning. This path is deliberately cheap: one
  * master fetch plus one fetch per city with the browser-like UA,
  * the same parser and completeness checks as the live program,
- * and NO Browser Rendering / Workers AI fallback.
+ * and no Workers AI. Browser Run is used only when TJK answers a
+ * page with HTTP 429 (mid-December 2026 onwards).
  *
  * Returns program=null when TJK has not published the card yet
  * (master page lists no domestic meetings). Any other failure
  * throws TjkExtractionError.
  */
 export async function extractTjkProgramForDate(
-  _env: Env,
+  env: Env,
   isoDate: string
 ): Promise<{
   program: TjkProgramInput | null;
@@ -1364,9 +1396,9 @@ export async function extractTjkProgramForDate(
       "HTTP_FETCH",
       diagnostics,
       () =>
-        httpHtml(
-          masterUrl,
-          TJK_BROWSER_USER_AGENT
+        nextDayHtml(
+          env,
+          masterUrl
         )
     );
 
@@ -1395,9 +1427,9 @@ export async function extractTjkProgramForDate(
           "HTTP_FETCH",
           diagnostics,
           () =>
-            httpHtml(
-              item.url,
-              TJK_BROWSER_USER_AGENT
+            nextDayHtml(
+              env,
+              item.url
             )
         ).then(
           result =>

@@ -37,7 +37,7 @@ import {
  * - it never writes meetings/races/runners (those stay today's
  *   canonical program, which scoring, coupons and learning read);
  * - it never records AGF snapshots (D+1 has no AGF yet);
- * - it uses HTTP only, no Browser Rendering / Workers AI fallback.
+ * - it uses HTTP, no Workers AI; Browser Run only when TJK answers 429.
  */
 
 const KEY = "tjk:next-day-program";
