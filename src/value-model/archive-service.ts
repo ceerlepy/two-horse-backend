@@ -1,6 +1,5 @@
 import type { Env } from "../env";
 import { acquireHttpHtml } from "../acquisition/http";
-import { browserTjkHtml, httpThenBrowserOn429 } from "../acquisition/tjk-rate-limit";
 import { errorMessage, turkeyDate } from "../shared";
 import { parseArchiveIndex, parseArchiveMeeting } from "./archive-parser";
 import { deriveMeeting } from "./derive";
@@ -28,6 +27,7 @@ export const ARCHIVE_CONFIG = {
    * used to be skipped for good, and one skipped date leaves the archive
    * incomplete, which pauses the value model's daily predictions (and the
    * features the single model reads). TJK 429s on 17-18 Dec 2026 did that.
+   * TJK's 429 asks for a 30-minute wait; 6 hours stays well clear of it.
    */
   exhaustedRetryHours: 6,
   fetchTimeoutMs: 30_000,
@@ -37,19 +37,16 @@ export const ARCHIVE_CONFIG = {
 
 const INDEX_URL = "https://www.tjk.org/TR/YarisSever/Info/Page/GunlukYarisSonuclari?QueryParameter_Tarih=";
 
-function archivePage(env: Env, url: string) {
-  return httpThenBrowserOn429(
-    () => acquireHttpHtml(url, { timeoutMs: ARCHIVE_CONFIG.fetchTimeoutMs, minimumBytes: 1000 }),
-    () => browserTjkHtml(env, url)
-  );
+function archivePage(url: string) {
+  return acquireHttpHtml(url, { timeoutMs: ARCHIVE_CONFIG.fetchTimeoutMs, minimumBytes: 1000 });
 }
 export async function archiveDate(env: Env, raceDate: string): Promise<number> {
-  const index = await archivePage(env, INDEX_URL + tjkQueryDate(raceDate));
+  const index = await archivePage(INDEX_URL + tjkQueryDate(raceDate));
   const links = parseArchiveIndex(index.html);
   const now = new Date().toISOString();
 
   for (const link of links) {
-    const page = await archivePage(env, link.url);
+    const page = await archivePage(link.url);
     const meeting = deriveMeeting(link.cityId, parseArchiveMeeting(page.html));
     const raceDateOf = new Map(meeting.races.map(r => [r.raceCode, raceDate]));
     const statements: D1PreparedStatement[] = [];
