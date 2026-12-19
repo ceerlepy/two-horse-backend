@@ -71,10 +71,6 @@ import {
 } from "./coupons/capture";
 
 import {
-  captureBankoForeignPages
-} from "./foreign/banko";
-
-import {
   refreshTrainingIfDue
 } from "./training/service";
 
@@ -173,15 +169,6 @@ async function runScheduledPipeline(
     "foreign.results",
     () =>
       refreshForeignResultsIfDue(
-        env
-      )
-  );
-
-  await observed(
-    env,
-    "foreign.banko-pages",
-    () =>
-      captureBankoForeignPages(
         env
       )
   );
