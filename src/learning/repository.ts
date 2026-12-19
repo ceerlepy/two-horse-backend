@@ -295,7 +295,7 @@ export async function attachOfficialResult(
     finishPosition: number;
     labelledAt: string;
   }
-): Promise<void> {
+): Promise<boolean> {
   if (
     !Number.isInteger(
       input.finishPosition
@@ -307,7 +307,13 @@ export async function attachOfficialResult(
     );
   }
 
-  await env.DB.batch([
+  /*
+   * Labels are write-once (finish_position IS NULL guards every
+   * update). Returns whether this call actually labelled the runner,
+   * so a retried meeting that changes nothing does not trigger the
+   * derived rebuilds again.
+   */
+  const results = await env.DB.batch([
     env.DB.prepare(`
       UPDATE learning_runner_features
 
@@ -375,6 +381,8 @@ export async function attachOfficialResult(
         input.horseNumber
       )
   ]);
+
+  return Number(results[0]?.meta?.changes ?? 0) > 0;
 }
 
 
