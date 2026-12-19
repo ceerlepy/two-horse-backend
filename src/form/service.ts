@@ -7,6 +7,11 @@ import {
 } from "../acquisition/http";
 
 import {
+  openTjkGate,
+  type TjkGate
+} from "../acquisition/tjk-pause";
+
+import {
   parseHorseHistoryPage
 } from "./history-parser";
 
@@ -31,8 +36,9 @@ export const HORSE_FORM_CONFIG = {
   /* History only changes after a horse runs, so once a day. */
   refreshAfterMinutes: 20 * 60,
   retryFailedAfterMinutes: 60,
-  batchSize: 12,
-  concurrency: 3,
+  /* Small batches: TJK rate-limits bursts (429 since 17 Dec 2026). */
+  batchSize: 6,
+  concurrency: 2,
   fetchTimeoutMs: 20_000,
   /* Bounds the table: newest runs per horse kept, older deleted. */
   maxRunsPerHorse: 20,
@@ -44,7 +50,8 @@ async function mapLimit<T, R>(
   limit: number,
   fn:
     (item: T) =>
-      Promise<R>
+      Promise<R>,
+  gate: TjkGate | null = null
 ): Promise<R[]> {
   const output:
     R[] = [];
@@ -53,7 +60,10 @@ async function mapLimit<T, R>(
 
   async function worker():
     Promise<void> {
-    while (cursor < items.length) {
+    while (
+      (gate?.open ?? true) &&
+      cursor < items.length
+    ) {
       const index =
         cursor++;
 
@@ -77,7 +87,10 @@ async function mapLimit<T, R>(
     )
   );
 
-  return output;
+  /* Items left unstarted after the gate closed leave holes. */
+  return output.filter(
+    item => item !== undefined
+  );
 }
 
 /*
@@ -171,6 +184,18 @@ export async function refreshHorseForms(
       }
     );
 
+  const gate =
+    await openTjkGate(env);
+
+  if (!gate) {
+    return {
+      processed: 0,
+      updated: 0,
+      paused: true,
+      results: []
+    };
+  }
+
   const results =
     await mapLimit(
       candidates,
@@ -233,6 +258,8 @@ export async function refreshHorseForms(
             message
           );
 
+          await gate.report(error);
+
           return {
             horseKey:
               candidate.horseKey,
@@ -242,7 +269,8 @@ export async function refreshHorseForms(
               message
           };
         }
-      }
+      },
+      gate
     );
 
   return {

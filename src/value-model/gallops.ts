@@ -1,5 +1,6 @@
 import type { Env } from "../env";
 import { acquireHttpHtml } from "../acquisition/http";
+import { openTjkGate, runThroughGate, type TjkGate } from "../acquisition/tjk-pause";
 import { turkeyDate } from "../shared";
 import { decodeEntities } from "./archive-parser";
 import { addDays, tjkNumericId } from "./cities";
@@ -17,8 +18,10 @@ import type { Gallop } from "./features";
  * Rows are kept long enough to cover the refit window.
  */
 export const GALLOP_CONFIG = {
-  horsesPerTick: 30,
-  concurrency: 5,
+  /* Small, spread batches: TJK rate-limits bursts (429 since 17 Dec
+   * 2026). ~150 runners a day x 2 fetches still fit in 288 ticks. */
+  horsesPerTick: 10,
+  concurrency: 2,
   refetchAfterHours: 12,
   fetchTimeoutMs: 15_000,
   retentionDays: 430,
@@ -89,19 +92,18 @@ async function storeGallops(env: Env, horseId: number, gallops: Gallop[]): Promi
   for (let i = 0; i < statements.length; i += 60) await env.DB.batch(statements.slice(i, i + 60));
 }
 
-async function fetchAndStore(env: Env, ids: number[]): Promise<{ fetched: number; failed: number }> {
+async function fetchAndStore(env: Env, gate: TjkGate, ids: number[]): Promise<{ fetched: number; failed: number }> {
   let fetched = 0, failed = 0;
-  for (let i = 0; i < ids.length; i += GALLOP_CONFIG.concurrency) {
-    await Promise.all(ids.slice(i, i + GALLOP_CONFIG.concurrency).map(async id => {
-      try {
-        const page = await acquireHttpHtml(gallopUrl(id), { timeoutMs: GALLOP_CONFIG.fetchTimeoutMs, minimumBytes: 50 });
-        await storeGallops(env, id, parseGallops(page.html));
-        fetched++;
-      } catch {
-        failed++;
-      }
-    }));
-  }
+  await runThroughGate(gate, ids, GALLOP_CONFIG.concurrency, async id => {
+    try {
+      const page = await acquireHttpHtml(gallopUrl(id), { timeoutMs: GALLOP_CONFIG.fetchTimeoutMs, minimumBytes: 50 });
+      await storeGallops(env, id, parseGallops(page.html));
+      fetched++;
+    } catch (error) {
+      failed++;
+      await gate.report(error);
+    }
+  });
   return { fetched, failed };
 }
 
@@ -119,9 +121,13 @@ export async function gallopBackfillState(env: Env): Promise<GallopBackfill> {
 }
 
 /* Archive horses never fetched, next in horse-id order after the cursor. */
-export async function backfillGallops(env: Env, limit: number, today = turkeyDate()): Promise<GallopBackfill> {
+export async function backfillGallops(
+  env: Env, limit: number, today = turkeyDate(), gate: TjkGate | null = null
+): Promise<GallopBackfill> {
   const state = await gallopBackfillState(env);
   if (state.done || limit <= 0) return state;
+  gate ??= await openTjkGate(env);
+  if (!gate?.open) return state;
   const rows = await env.DB.prepare(`
     SELECT DISTINCT u.horse_id FROM result_archive_runners u
     LEFT JOIN horse_gallop_state s ON s.horse_id = u.horse_id
@@ -130,7 +136,7 @@ export async function backfillGallops(env: Env, limit: number, today = turkeyDat
     LIMIT ?
   `).bind(addDays(today, -GALLOP_CONFIG.backfillDays), state.cursor, limit).all<any>();
   const ids = (rows.results ?? []).map((r: any) => Number(r.horse_id));
-  const result = await fetchAndStore(env, ids);
+  const result = await fetchAndStore(env, gate, ids);
   const next: GallopBackfill = {
     cursor: ids.length ? ids[ids.length - 1] : state.cursor,
     done: ids.length < limit,
@@ -151,7 +157,9 @@ export async function backfillGallops(env: Env, limit: number, today = turkeyDat
  */
 export async function refreshGallops(
   env: Env, today = turkeyDate(), laterIds: number[] = []
-): Promise<{ fetched: number; failed: number }> {
+): Promise<{ fetched: number; failed: number; paused?: boolean }> {
+  const gate = await openTjkGate(env);
+  if (!gate) return { fetched: 0, failed: 0, paused: true };
   const cutoff = new Date(Date.now() - GALLOP_CONFIG.refetchAfterHours * 3_600_000).toISOString();
   const rows = await env.DB.prepare(`
     SELECT DISTINCT u.horse_id AS identity
@@ -175,8 +183,8 @@ export async function refreshGallops(
     const done = new Set((fresh.results ?? []).map((r: any) => Number(r.horse_id)));
     ids.push(...chunk.filter(id => !done.has(id)).slice(0, GALLOP_CONFIG.horsesPerTick - ids.length));
   }
-  const result = await fetchAndStore(env, ids);
-  await backfillGallops(env, GALLOP_CONFIG.horsesPerTick - ids.length, today);
+  const result = await fetchAndStore(env, gate, ids);
+  if (gate.open) await backfillGallops(env, GALLOP_CONFIG.horsesPerTick - ids.length, today, gate);
   return result;
 }
 
