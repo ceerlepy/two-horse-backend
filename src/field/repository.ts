@@ -72,7 +72,21 @@ export async function fieldRaceCandidates(
         AND (
           fs.status IS NULL
 
-          OR fs.status <> 'healthy'
+          /* A failed page waits 30 minutes (TJK's own 429 wait)
+           * instead of being retried every 5-minute tick through
+           * the browser and AI fallbacks. */
+          OR (
+            fs.status <> 'healthy'
+            AND (
+              fs.last_attempt_at IS NULL
+              OR datetime(
+                fs.last_attempt_at
+              ) <= datetime(
+                'now',
+                '-30 minutes'
+              )
+            )
+          )
 
           OR (
             NOT EXISTS (
