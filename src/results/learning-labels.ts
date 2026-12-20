@@ -249,8 +249,10 @@ export async function attachMeetingResultsToLearning(
      * We validated the complete set BEFORE writing
      * even one label. No half-labelled race.
      */
+    let newlyLabelled = 0;
+
     for (const runner of race.runners) {
-      await attachOfficialResult(
+      const labelled = await attachOfficialResult(
         env,
         {
           raceDate:
@@ -272,10 +274,22 @@ export async function attachMeetingResultsToLearning(
         }
       );
 
-      labelledRunners += 1;
+      if (labelled) {
+        newlyLabelled += 1;
+      }
     }
 
-    labelledRaces += 1;
+    /*
+     * Count only labels written by THIS call. A meeting is retried
+     * hourly for up to 3 days while any of its races is unlabelled;
+     * counting its already-labelled races again made every retry
+     * rebuild all learning priors (~1-6 million D1 rows written a
+     * day, December 2026), with identical results.
+     */
+    if (newlyLabelled > 0) {
+      labelledRunners += newlyLabelled;
+      labelledRaces += 1;
+    }
   }
 
   return {

@@ -22,6 +22,14 @@ export const ARCHIVE_CONFIG = {
   datesPerTick: 4,
   maxAttempts: 6,
   retryAfterMinutes: 60,
+  /*
+   * A date that used up maxAttempts is still tried again this often. It
+   * used to be skipped for good, and one skipped date leaves the archive
+   * incomplete, which pauses the value model's daily predictions (and the
+   * features the single model reads). TJK 429s on 17-18 Dec 2026 did that.
+   * TJK's 429 asks for a 30-minute wait; 6 hours stays well clear of it.
+   */
+  exhaustedRetryHours: 6,
   fetchTimeoutMs: 30_000,
   retentionDays: 800,
   revision: 2
@@ -29,15 +37,16 @@ export const ARCHIVE_CONFIG = {
 
 const INDEX_URL = "https://www.tjk.org/TR/YarisSever/Info/Page/GunlukYarisSonuclari?QueryParameter_Tarih=";
 
+function archivePage(url: string) {
+  return acquireHttpHtml(url, { timeoutMs: ARCHIVE_CONFIG.fetchTimeoutMs, minimumBytes: 1000 });
+}
 export async function archiveDate(env: Env, raceDate: string): Promise<number> {
-  const index = await acquireHttpHtml(INDEX_URL + tjkQueryDate(raceDate), {
-    timeoutMs: ARCHIVE_CONFIG.fetchTimeoutMs, minimumBytes: 1000
-  });
+  const index = await archivePage(INDEX_URL + tjkQueryDate(raceDate));
   const links = parseArchiveIndex(index.html);
   const now = new Date().toISOString();
 
   for (const link of links) {
-    const page = await acquireHttpHtml(link.url, { timeoutMs: ARCHIVE_CONFIG.fetchTimeoutMs, minimumBytes: 1000 });
+    const page = await archivePage(link.url);
     const meeting = deriveMeeting(link.cityId, parseArchiveMeeting(page.html));
     const raceDateOf = new Map(meeting.races.map(r => [r.raceCode, raceDate]));
     const statements: D1PreparedStatement[] = [];
@@ -81,6 +90,7 @@ export async function pendingArchiveDates(
   `).all<any>();
   const known = new Map((rows.results ?? []).map((r: any) => [String(r.race_date), r]));
   const retryBefore = Date.now() - ARCHIVE_CONFIG.retryAfterMinutes * 60_000;
+  const exhaustedRetryBefore = Date.now() - ARCHIVE_CONFIG.exhaustedRetryHours * 3_600_000;
 
   const out: string[] = [];
   /* Yesterday's late meetings are only certainly final by the morning. */
@@ -89,8 +99,8 @@ export async function pendingArchiveDates(
     const row: any = known.get(d);
     if (!row) { out.push(d); continue; }
     if (row.status === "done") continue;
-    if (Number(row.attempts) >= ARCHIVE_CONFIG.maxAttempts) continue;
-    if (Date.parse(row.updated_at) <= retryBefore) out.push(d);
+    const exhausted = Number(row.attempts) >= ARCHIVE_CONFIG.maxAttempts;
+    if (Date.parse(row.updated_at) <= (exhausted ? exhaustedRetryBefore : retryBefore)) out.push(d);
   }
   const stale = [...known.values()]
     .filter((r: any) => r.status === "done" && Number(r.revision ?? 1) < ARCHIVE_CONFIG.revision &&
