@@ -60,6 +60,10 @@ const TJK_PROGRAM_URL =
 export const FOREIGN_CONFIG = {
   /* AGF on foreign cards moves too; keep it reasonably fresh. */
   ttlMs: 20 * 60_000,
+  /* With no foreign race starting within nearWindowMs (overnight,
+   * mornings), AGF barely moves: refresh hourly to spare TJK. */
+  idleTtlMs: 60 * 60_000,
+  nearWindowMs: 3 * 60 * 60_000,
   fetchTimeoutMs: 20_000,
   concurrency: 3
 } as const;
@@ -153,13 +157,64 @@ async function fetchMeeting(
 }
 
 
+/*
+ * 20 minutes while a stored foreign race starts within the near
+ * window (or none is stored yet), hourly otherwise. Times on TJK's
+ * foreign cards are Istanbul time (UTC+3, no DST).
+ */
+export function foreignRefreshTtlMs(
+  meetings: Array<{ raceDate: string; races: Array<{ time: string | null }> }>,
+  now: number = Date.now()
+): number {
+  let anyStart = false;
+  for (const meeting of meetings) {
+    for (const race of meeting.races) {
+      const m = /^(\d{1,2})[:.](\d{2})$/.exec(race.time ?? "");
+      if (!m) continue;
+      const start = Date.parse(
+        `${meeting.raceDate}T${m[1].padStart(2, "0")}:${m[2]}:00+03:00`
+      );
+      if (Number.isNaN(start)) continue;
+      anyStart = true;
+      if (start >= now - 30 * 60_000 && start <= now + FOREIGN_CONFIG.nearWindowMs) {
+        return FOREIGN_CONFIG.ttlMs;
+      }
+    }
+  }
+  return anyStart ? FOREIGN_CONFIG.idleTtlMs : FOREIGN_CONFIG.ttlMs;
+}
+
+async function storedForeignStarts(
+  env: Env
+): Promise<Array<{ raceDate: string; races: Array<{ time: string | null }> }>> {
+  const rows = await env.DB.prepare(`
+    SELECT race_date, program_json FROM foreign_meetings
+    WHERE race_date >= date(?, '-1 day')
+  `)
+    .bind(turkeyDate())
+    .all<{ race_date: string; program_json: string }>();
+  return (rows.results ?? []).map(row => {
+    let races: Array<{ time: string | null }> = [];
+    try {
+      races = JSON.parse(row.program_json ?? "[]");
+    } catch {
+      races = [];
+    }
+    return { raceDate: row.race_date, races };
+  });
+}
+
+
 export async function refreshForeignMeetingsIfDue(
   env: Env,
   force = false
 ): Promise<{ refreshed: boolean; meetings: number; failed: string[] }> {
   const state = await getState(env, KEY);
 
-  if (!force && !isDue(state, FOREIGN_CONFIG.ttlMs)) {
+  if (
+    !force &&
+    !isDue(state, foreignRefreshTtlMs(await storedForeignStarts(env)))
+  ) {
     return { refreshed: false, meetings: 0, failed: [] };
   }
 
