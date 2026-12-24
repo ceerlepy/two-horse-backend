@@ -30,6 +30,13 @@ export const ARCHIVE_CONFIG = {
    * TJK's 429 asks for a 30-minute wait; 6 hours stays well clear of it.
    */
   exhaustedRetryHours: 6,
+  /*
+   * Archive dates that may be missing (newest days) while the value model
+   * still predicts. Measured on 815 live races (5 Oct-16 Dec 2026): the
+   * single model without any archive feature lost 0.0156 log-loss against
+   * full features, most of its edge over AGF (0.0209).
+   */
+  recentGapDays: 14,
   fetchTimeoutMs: 30_000,
   retentionDays: 800,
   revision: 2
@@ -146,15 +153,34 @@ export async function refreshResultArchive(env: Env): Promise<{ archived: string
   return { archived, failed };
 }
 
-/* Oldest date from which the archive is complete up to yesterday. */
-export async function archiveCoverage(env: Env, today = turkeyDate()): Promise<{ completeFrom: string | null; doneDates: number }> {
+/*
+ * Oldest date from which the archive is complete up to yesterday, allowing
+ * dates missing within the last `recentGapDays`. A missing recent date only
+ * leaves some horses' latest run out of their features; refusing to predict
+ * at all left the single model without any archive feature (TJK refused
+ * dated pages from 17 Dec 2026, no predictions from 19 Dec). The tolerated
+ * dates are reported, so the gap stays visible in diagnostics.
+ */
+export async function archiveCoverage(
+  env: Env, today = turkeyDate()
+): Promise<{ completeFrom: string | null; doneDates: number; missingRecent: string[] }> {
   const rows = await env.DB.prepare(`
     SELECT race_date FROM result_archive_dates WHERE status='done' ORDER BY race_date DESC
   `).all<any>();
   const done = new Set((rows.results ?? []).map((r: any) => String(r.race_date)));
-  let d = addDays(today, -1);
-  if (!done.has(d)) d = addDays(d, -1);   // yesterday is only archived after 06:00
+  return coverageFrom(done, today);
+}
+
+export function coverageFrom(
+  done: Set<string>, today: string
+): { completeFrom: string | null; doneDates: number; missingRecent: string[] } {
+  const toleratedFrom = addDays(today, -ARCHIVE_CONFIG.recentGapDays);
+  const missingRecent: string[] = [];
   let completeFrom: string | null = null;
-  while (done.has(d)) { completeFrom = d; d = addDays(d, -1); }
-  return { completeFrom, doneDates: done.size };
+  for (let d = addDays(today, -1); d >= ARCHIVE_CONFIG.backfillStart; d = addDays(d, -1)) {
+    if (done.has(d)) completeFrom = d;
+    else if (d >= toleratedFrom) missingRecent.push(d);
+    else break;
+  }
+  return { completeFrom, doneDates: done.size, missingRecent };
 }
