@@ -24,6 +24,10 @@ import {
   isForeignTjkMeeting
 } from "./meeting-classification";
 
+import {
+  extractSporxProgramForDate
+} from "../sporx/next-day-program";
+
 /*
  * Tomorrow's TJK program (D+1), for display only.
  *
@@ -108,6 +112,8 @@ export interface NextDayRace {
 
 export interface NextDayProgram {
   date: string;
+  /* Which source gave the card ("sporx" must be credited in the app). Absent means TJK. */
+  source?: NextDaySourceId;
   meetings: Array<{
     city: string;
     races: NextDayRace[];
@@ -182,9 +188,28 @@ export function toNextDayProgram(
   };
 }
 
+/*
+ * Where tomorrow's card comes from, chosen by env.NEXT_DAY_PROGRAM_SOURCE.
+ * TJK unless set: Sporx only after Sporx agrees in writing (see
+ * src/sporx/next-day-program.ts).
+ */
+export const NEXT_DAY_SOURCES = {
+  tjk: extractTjkProgramForDate,
+  sporx: extractSporxProgramForDate
+} as const;
+
+export type NextDaySourceId = keyof typeof NEXT_DAY_SOURCES;
+
+export function nextDaySource(env: Pick<Env, "NEXT_DAY_PROGRAM_SOURCE">): NextDaySourceId {
+  const wanted = env.NEXT_DAY_PROGRAM_SOURCE;
+  return wanted && Object.prototype.hasOwnProperty.call(NEXT_DAY_SOURCES, wanted)
+    ? wanted as NextDaySourceId
+    : "tjk";
+}
+
 export interface NextDayRefreshOptions {
   now?: Date;
-  extract?: typeof extractTjkProgramForDate;
+  extract?: (env: Env, isoDate: string) => Promise<{ program: TjkProgramInput | null }>;
 }
 
 export async function refreshNextDayProgramIfDue(
@@ -192,7 +217,8 @@ export async function refreshNextDayProgramIfDue(
   options: NextDayRefreshOptions = {}
 ): Promise<{ refreshed: boolean; reason: string; date?: string }> {
   const now = options.now ?? new Date();
-  const extract = options.extract ?? extractTjkProgramForDate;
+  const source = nextDaySource(env);
+  const extract = options.extract ?? NEXT_DAY_SOURCES[source];
   const today = turkeyDate(now);
   const target = addDays(today, 1);
 
@@ -233,7 +259,8 @@ export async function refreshNextDayProgramIfDue(
       return { refreshed: false, reason: "not-published", date: target };
     }
 
-    const document = toNextDayProgram(program, target);
+    /* TJK cards stay as before; another source is named for the app's credit line. */
+    const document = { ...toNextDayProgram(program, target), ...(source === "tjk" ? {} : { source }) };
 
     await env.DB.prepare(`
       INSERT INTO next_day_programs(race_date, program_json, fetched_at)

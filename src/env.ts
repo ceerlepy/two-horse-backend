@@ -10,6 +10,8 @@ export interface Env {
   ADMIN_TOKEN?: string;
   LOG_LEVEL?: string;
   LOG_DEBUG_SAMPLE_RATE?: string;
+  /* Tomorrow's card source: "tjk" (default) or "sporx" (only with Sporx's written OK). */
+  NEXT_DAY_PROGRAM_SOURCE?: string;
 
   /*
    * Membership / auth secrets. All optional so the worker still
