@@ -27,9 +27,12 @@ export const ARCHIVE_CONFIG = {
    * used to be skipped for good, and one skipped date leaves the archive
    * incomplete, which pauses the value model's daily predictions (and the
    * features the single model reads). TJK 429s on 17-18 Dec 2026 did that.
-   * TJK's 429 asks for a 30-minute wait; 6 hours stays well clear of it.
+   * TJK's 429 asks for a 30-minute wait. Since 17 Dec 2026 TJK refuses
+   * dated pages to us outright, so retrying every 6 hours only repeated
+   * the same refused request four times a day; once a day is enough to
+   * notice when access returns.
    */
-  exhaustedRetryHours: 6,
+  exhaustedRetryHours: 24,
   fetchTimeoutMs: 30_000,
   retentionDays: 800,
   revision: 2

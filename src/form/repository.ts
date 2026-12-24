@@ -12,6 +12,13 @@ import {
   horseKeyFromProfileUrl
 } from "./horse-key";
 
+import {
+  archiveRuns,
+  mergeRuns,
+  trackedRuns,
+  type RunsByHorse
+} from "./local-history";
+
 export interface FormCandidate {
   horseKey: string;
   horseName: string;
@@ -491,9 +498,6 @@ export async function raceFormRuns(
       })
     );
 
-  const runs =
-    new Map<string, HorseHistoryRun[]>();
-
   const keys =
     runners
       .map(runner => runner.horseKey)
@@ -503,9 +507,33 @@ export async function raceFormRuns(
       );
 
   if (!keys.length) {
-    return { runners, runs };
+    return { runners, runs: new Map() };
   }
 
+  /*
+   * TJK horse pages first, then the runs we rebuild from our own
+   * results archive and tracked races (local-history.ts), which keep
+   * the screen current while TJK refuses the horse pages.
+   */
+  const sources =
+    await Promise.all([
+      storedPageRuns(env, keys, perHorse),
+      archiveRuns(env, keys, perHorse),
+      trackedRuns(env, keys, perHorse)
+    ]);
+
+  const runs =
+    mergeRuns(sources, perHorse);
+
+  return { runners, runs };
+}
+
+/* Runs stored from TJK horse pages (AtKosuBilgileri). */
+async function storedPageRuns(
+  env: Env,
+  keys: string[],
+  perHorse: number
+): Promise<RunsByHorse> {
   const rows =
     await env.DB.prepare(`
       SELECT *
@@ -524,6 +552,9 @@ export async function raceFormRuns(
     `)
       .bind(...keys, perHorse)
       .all<any>();
+
+  const runs: RunsByHorse =
+    new Map();
 
   for (
     const row of
@@ -557,5 +588,5 @@ export async function raceFormRuns(
     runs.set(key, list);
   }
 
-  return { runners, runs };
+  return runs;
 }
