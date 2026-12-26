@@ -75,7 +75,8 @@ const RACE_KEYS = [
   "distance_meters",
   "track",
   "finalized_at",
-  "agfPending"
+  "agfPending",
+  "trainingAvailable"
 ] as const;
 
 const RUNNER_KEYS = [
