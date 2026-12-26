@@ -35,6 +35,7 @@ import { buildOfficialResultsUrl } from "../results/url";
 import { repairHistoricalDates } from "../results/historical-date-repair";
 import { getHorseVideos } from "../horses/service";
 import { getRaceTraining } from "../training/service";
+import { loadFreshTrainingRaces, markTrainingAvailable } from "../training/availability";
 import { getForeignMeetings, refreshForeignMeetingsIfDue } from "../foreign/service";
 import { foreignCardStillRunning, previousDate } from "../foreign/results";
 import { generateForeignSixFoldCoupons } from "../foreign/coupon-service";
@@ -190,7 +191,8 @@ export async function route(request:Request,env:Env,ctx:ExecutionContext):Promis
   const meetings=attachValues(scored,await loadValuesWithFallback(env,winModel,turkeyDate(),scored).catch(()=>({status:"unavailable",byRunner:new Map()})));
   if(meetings.length===0) ctx.waitUntil(refreshProgramIfDue(env).catch(console.error));
   else { ctx.waitUntil(refreshProgramIfDue(env).catch(console.error)); ctx.waitUntil(refreshExpertsIfDue(env).catch(console.error)); }
-  const publicMeetings=markAgfPending(toPublicMeetings(withCouponWindows(meetings),session.tier));
+  const freshTraining=await loadFreshTrainingRaces(env,turkeyDate()).catch(()=>new Set<string>());
+  const publicMeetings=markTrainingAvailable(markAgfPending(toPublicMeetings(withCouponWindows(meetings),session.tier)),freshTraining);
   // Tomorrow's card (display only, no scores) once today's last race has started.
   // Early expert pick counts ride along (tier-gated like expertConsensus).
   const storedNextDay=await nextDayForToday(env,meetings).catch(()=>null);
