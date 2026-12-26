@@ -1,5 +1,6 @@
 import { findNextDayRace } from "../tjk/next-day-service";
 import { TjkGate, openTjkGate, runThroughGate, tjkPausedUntil } from "../acquisition/tjk-pause";
+import { TJK_IDMAN_FETCH } from "../acquisition/tjk-idman";
 import type {
   Env
 } from "../env";
@@ -211,7 +212,9 @@ export async function trainingRaceCandidates(
 
 export async function refreshTrainingIfDue(
   env: Env
-): Promise<{ attempted: number; succeeded: number; paused?: boolean }> {
+): Promise<{ attempted: number; succeeded: number; paused?: boolean; disabled?: boolean }> {
+  if (!TJK_IDMAN_FETCH.enabled) return { attempted: 0, succeeded: 0, disabled: true };
+
   const gate = await openTjkGate(env);
   if (!gate) return { attempted: 0, succeeded: 0, paused: true };
 
@@ -258,8 +261,9 @@ function rowToTraining(row: any): RunnerTraining {
 
 /*
  * Serves stored training rows; when the cron has not reached this race
- * yet, fetches it once inline (TJK answers in well under a second with
- * the browser UA) so the screen is not empty on first open.
+ * yet and TJK idman fetching is on, fetches it once inline (TJK answers
+ * in well under a second with the browser UA) so the screen is not
+ * empty on first open.
  */
 export async function getRaceTraining(
   env: Env,
@@ -302,7 +306,7 @@ export async function getRaceTraining(
     Date.now() - Date.parse(state.last_attempt_at) <
       TRAINING_CONFIG.retryFailedAfterMinutes * 60_000;
 
-  if (recentlyFailed || (await tjkPausedUntil(env))) {
+  if (!TJK_IDMAN_FETCH.enabled || recentlyFailed || (await tjkPausedUntil(env))) {
     return { ...base, status: "unavailable", fetchedAt: null, horses: [] };
   }
 

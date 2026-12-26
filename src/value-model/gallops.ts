@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { acquireHttpHtml } from "../acquisition/http";
 import { openTjkGate, runThroughGate, type TjkGate } from "../acquisition/tjk-pause";
+import { TJK_IDMAN_FETCH } from "../acquisition/tjk-idman";
 import { turkeyDate } from "../shared";
 import { decodeEntities } from "./archive-parser";
 import { addDays, tjkNumericId } from "./cities";
@@ -157,7 +158,8 @@ export async function backfillGallops(
  */
 export async function refreshGallops(
   env: Env, today = turkeyDate(), laterIds: number[] = []
-): Promise<{ fetched: number; failed: number; paused?: boolean }> {
+): Promise<{ fetched: number; failed: number; paused?: boolean; disabled?: boolean }> {
+  if (!TJK_IDMAN_FETCH.enabled) return { fetched: 0, failed: 0, disabled: true };
   const gate = await openTjkGate(env);
   if (!gate) return { fetched: 0, failed: 0, paused: true };
   const cutoff = new Date(Date.now() - GALLOP_CONFIG.refetchAfterHours * 3_600_000).toISOString();
