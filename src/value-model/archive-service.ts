@@ -2,7 +2,7 @@ import type { Env } from "../env";
 import { acquireHttpHtml } from "../acquisition/http";
 import { errorMessage, turkeyDate } from "../shared";
 import { parseArchiveIndex, parseArchiveMeeting } from "./archive-parser";
-import { deriveMeeting } from "./derive";
+import { deriveMeeting, type DerivedMeeting } from "./derive";
 import { addDays, tjkQueryDate } from "./cities";
 
 /*
@@ -53,38 +53,88 @@ function archivePage(url: string) {
 export async function archiveDate(env: Env, raceDate: string): Promise<number> {
   const index = await archivePage(INDEX_URL + tjkQueryDate(raceDate));
   const links = parseArchiveIndex(index.html);
-  const now = new Date().toISOString();
 
   for (const link of links) {
     const page = await archivePage(link.url);
-    const meeting = deriveMeeting(link.cityId, parseArchiveMeeting(page.html));
-    const raceDateOf = new Map(meeting.races.map(r => [r.raceCode, raceDate]));
-    const statements: D1PreparedStatement[] = [];
-
-    for (const r of meeting.races) {
-      statements.push(env.DB.prepare(`
-        INSERT OR REPLACE INTO result_archive_races(
-          race_code, race_date, city_id, race_number, distance_meters, surface,
-          breed, going, class_text, prize1, market_ok, fetched_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-      `).bind(r.raceCode, raceDate, link.cityId, r.raceNumber, r.distanceMeters, r.surface,
-        r.breed, r.going, r.classText, r.prize1, r.marketOk ? 1 : 0, now));
-    }
-    for (const u of meeting.runners) {
-      statements.push(env.DB.prepare(`
-        INSERT OR REPLACE INTO result_archive_runners(
-          race_code, race_date, horse_id, horse_number, finish_position, time_sec, ganyan,
-          agf_percent, p_win, jockey_id, trainer_id, weight, hp, fig, start_position
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      `).bind(u.raceCode, raceDateOf.get(u.raceCode) ?? raceDate, u.horseId, u.horseNumber,
-        u.finishPosition, u.timeSec, u.ganyan, u.agfPercent, u.pWin, u.jockeyId, u.trainerId,
-        u.weight, u.hp, u.fig, u.startPosition));
-    }
-    for (let i = 0; i < statements.length; i += 80) {
-      await env.DB.batch(statements.slice(i, i + 80));
-    }
+    await storeArchiveMeeting(env, raceDate, link.cityId, deriveMeeting(link.cityId, parseArchiveMeeting(page.html)));
   }
   return links.length;
+}
+
+/* Writes one meeting's races and starters (idempotent: same race code, same row). */
+export async function storeArchiveMeeting(
+  env: Env, raceDate: string, cityId: number, meeting: DerivedMeeting
+): Promise<void> {
+  const now = new Date().toISOString();
+  const statements: D1PreparedStatement[] = [];
+
+  for (const r of meeting.races) {
+    statements.push(env.DB.prepare(`
+      INSERT OR REPLACE INTO result_archive_races(
+        race_code, race_date, city_id, race_number, distance_meters, surface,
+        breed, going, class_text, prize1, market_ok, fetched_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    `).bind(r.raceCode, raceDate, cityId, r.raceNumber, r.distanceMeters, r.surface,
+      r.breed, r.going, r.classText, r.prize1, r.marketOk ? 1 : 0, now));
+  }
+  for (const u of meeting.runners) {
+    statements.push(env.DB.prepare(`
+      INSERT OR REPLACE INTO result_archive_runners(
+        race_code, race_date, horse_id, horse_number, finish_position, time_sec, ganyan,
+        agf_percent, p_win, jockey_id, trainer_id, weight, hp, fig, start_position
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `).bind(u.raceCode, raceDate, u.horseId, u.horseNumber,
+      u.finishPosition, u.timeSec, u.ganyan, u.agfPercent, u.pWin, u.jockeyId, u.trainerId,
+      u.weight, u.hp, u.fig, u.startPosition));
+  }
+  for (let i = 0; i < statements.length; i += 80) {
+    await env.DB.batch(statements.slice(i, i + 80));
+  }
+}
+
+/*
+ * The evening results page we already fetch for labels
+ * (Sehir/GunlukYarisSonuclari?SehirId=..) is the same page the archive
+ * reads, with time, ganyan, gate, jockey and horse ids. Archiving it there
+ * keeps the archive growing without the dated index page TJK refuses us
+ * since 17 Dec 2026, and without any extra request.
+ */
+export async function archiveFromResultsPage(
+  env: Env, raceDate: string, cityId: number, html: string
+): Promise<{ races: number; runners: number; dateComplete: boolean }> {
+  const meeting = deriveMeeting(cityId, parseArchiveMeeting(html));
+  if (!meeting.runners.length) throw new Error("ARCHIVE_FROM_RESULTS_EMPTY");
+  await storeArchiveMeeting(env, raceDate, cityId, meeting);
+  return {
+    races: meeting.races.length,
+    runners: meeting.runners.length,
+    dateComplete: await markArchiveDateIfComplete(env, raceDate)
+  };
+}
+
+/*
+ * A date is archived once every race on that day's domestic card has its
+ * winner in the archive. Until then it stays pending for the regular
+ * archive step.
+ */
+export async function markArchiveDateIfComplete(env: Env, raceDate: string): Promise<boolean> {
+  const row = await env.DB.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM races WHERE race_date = ?) AS card,
+      (SELECT COUNT(DISTINCT city) FROM races WHERE race_date = ?) AS meetings,
+      (SELECT COUNT(*) FROM result_archive_races r WHERE r.race_date = ? AND EXISTS (
+        SELECT 1 FROM result_archive_runners u WHERE u.race_code = r.race_code AND u.finish_position = 1
+      )) AS archived
+  `).bind(raceDate, raceDate, raceDate).first<{ card: number; meetings: number; archived: number }>();
+  const card = Number(row?.card ?? 0);
+  if (!card || Number(row?.archived ?? 0) < card) return false;
+  await env.DB.prepare(`
+    INSERT INTO result_archive_dates(race_date, status, meetings, attempts, last_error, updated_at, revision)
+    VALUES(?, 'done', ?, 0, NULL, ?, ?)
+    ON CONFLICT(race_date) DO UPDATE SET status='done', meetings=excluded.meetings,
+      last_error=NULL, updated_at=excluded.updated_at, revision=excluded.revision
+  `).bind(raceDate, Number(row?.meetings ?? 0), new Date().toISOString(), ARCHIVE_CONFIG.revision).run();
+  return true;
 }
 
 /* Dates still to archive, newest first: yesterday back to backfillStart. */
