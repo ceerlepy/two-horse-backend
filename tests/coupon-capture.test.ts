@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { couponWindows, isCaptureDue } from "../src/coupons/capture";
+import { couponWindows, isCaptureDue, withCouponWindows } from "../src/coupons/capture";
+import { toCompactMeetings } from "../src/api/compact-projection";
 
 describe("coupon capture", () => {
   it("captures only in the last minutes before the first leg", () => {
@@ -27,5 +28,17 @@ describe("coupon capture", () => {
 
   it("returns no windows for a short card", () => {
     expect(couponWindows([{ race_number: 1 }, { race_number: 2 }])).toEqual([]);
+  });
+
+  it("lists each meeting's windows for /api/today and survives the compact view", () => {
+    const races = Array.from({ length: 8 }, (_, index) => ({ race_number: index + 1, runners: [] }));
+    const [meeting] = toCompactMeetings(withCouponWindows([{ city: "İstanbul", races }]));
+
+    expect(meeting.couponWindows).toEqual([
+      { pool: "sixfold", windowNumber: 1, startRace: 1 },
+      { pool: "sixfold", windowNumber: 2, startRace: 3 },
+      { pool: "fivefold", windowNumber: 1, startRace: 1 },
+      { pool: "fivefold", windowNumber: 2, startRace: 4 }
+    ]);
   });
 });
