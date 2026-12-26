@@ -27,8 +27,10 @@ import type {
 } from "./types";
 
 /*
- * TJK race history per horse (AtKosuBilgileri), collected by the
- * cron for every horse on today's and tomorrow's cards. Plain HTTP
+ * TJK race history per horse (AtKosuBilgileri). Until Dec 2026 the cron
+ * collected it for every horse on today's and tomorrow's cards; now it
+ * only runs by hand (admin route) and "Son yarışlar" comes from our own
+ * tables (local-history.ts), with these stored pages merged in first. Plain HTTP
  * only: with the browser user agent TJK answers in about a second,
  * so no Browser Rendering or Workers AI is ever spent here.
  */

@@ -14,6 +14,16 @@ async function env(): Promise<any> {
   await DB.prepare(`CREATE TABLE horse_form_history (horse_key TEXT, horse_name TEXT, race_date TEXT,
     city TEXT, distance_meters INTEGER, track TEXT, finish_position INTEGER, weight REAL,
     jockey TEXT, odds REAL, hp INTEGER, source_url TEXT, fetched_at TEXT)`).run();
+  /* Our own runs (src/form/local-history.ts); empty here. */
+  await DB.prepare(`CREATE TABLE result_archive_races (race_code INTEGER, race_date TEXT, city_id INTEGER,
+    race_number INTEGER, distance_meters INTEGER, surface TEXT, going TEXT, class_text TEXT)`).run();
+  await DB.prepare(`CREATE TABLE result_archive_runners (race_code INTEGER, race_date TEXT, horse_id INTEGER,
+    finish_position INTEGER, time_sec REAL, ganyan REAL, weight REAL, hp INTEGER, start_position INTEGER,
+    jockey_id INTEGER)`).run();
+  await DB.prepare(`CREATE TABLE learning_races (race_date TEXT, city TEXT, race_number INTEGER,
+    distance_meters INTEGER, track TEXT)`).run();
+  await DB.prepare(`CREATE TABLE learning_runner_features (race_date TEXT, city TEXT, race_number INTEGER,
+    horse_id TEXT, jockey_id TEXT, jockey TEXT, weight REAL, hp REAL, finish_position INTEGER)`).run();
   const card = {
     date: "2026-10-12",
     meetings: [{

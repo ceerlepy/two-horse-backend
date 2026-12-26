@@ -145,6 +145,23 @@ export function couponWindows(
   ];
 }
 
+/*
+ * /api/today lists each meeting's altılı/beşli windows by first leg, so
+ * the app stops offering a window once that leg has started (TJK closes
+ * the pool then).
+ */
+export function withCouponWindows<T extends { races?: any[] }>(
+  meetings: T[]
+): Array<T & { couponWindows: ReturnType<typeof couponWindows> }> {
+  return meetings.map(
+    meeting => ({
+      ...meeting,
+      couponWindows:
+        couponWindows(meeting.races ?? [])
+    })
+  );
+}
+
 function minutesUntil(
   startsAt: unknown,
   now: number
