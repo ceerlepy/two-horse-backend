@@ -31,12 +31,12 @@ export const ARCHIVE_CONFIG = {
    */
   exhaustedRetryHours: 6,
   /*
-   * Archive dates that may be missing (newest days) while the value model
-   * still predicts. Measured on 815 live races (5 Oct-16 Dec 2026): the
-   * single model without any archive feature lost 0.0156 log-loss against
-   * full features, most of its edge over AGF (0.0209).
+   * Archive dates that may be missing while the value model still
+   * predicts. Measured on 815 live races (5 Oct-16 Dec 2026): the single
+   * model without any archive feature lost 0.0156 log-loss against full
+   * features, most of its edge over AGF (0.0209).
    */
-  recentGapDays: 14,
+  maxMissingDates: 14,
   fetchTimeoutMs: 30_000,
   retentionDays: 800,
   revision: 2
@@ -154,16 +154,16 @@ export async function refreshResultArchive(env: Env): Promise<{ archived: string
 }
 
 /*
- * Oldest date from which the archive is complete up to yesterday, allowing
- * dates missing within the last `recentGapDays`. A missing recent date only
- * leaves some horses' latest run out of their features; refusing to predict
+ * Oldest date from which the archive covers every day up to yesterday,
+ * allowing at most `maxMissingDates` missing days. A missing day only
+ * leaves the runs of that day out of later features; refusing to predict
  * at all left the single model without any archive feature (TJK refused
- * dated pages from 17 Dec 2026, no predictions from 19 Dec). The tolerated
- * dates are reported, so the gap stays visible in diagnostics.
+ * dated pages from 17 Dec 2026, no predictions from 19 Dec). The missing
+ * days are reported, so the gap stays visible in diagnostics.
  */
 export async function archiveCoverage(
   env: Env, today = turkeyDate()
-): Promise<{ completeFrom: string | null; doneDates: number; missingRecent: string[] }> {
+): Promise<{ completeFrom: string | null; doneDates: number; missingDates: string[] }> {
   const rows = await env.DB.prepare(`
     SELECT race_date FROM result_archive_dates WHERE status='done' ORDER BY race_date DESC
   `).all<any>();
@@ -173,14 +173,16 @@ export async function archiveCoverage(
 
 export function coverageFrom(
   done: Set<string>, today: string
-): { completeFrom: string | null; doneDates: number; missingRecent: string[] } {
-  const toleratedFrom = addDays(today, -ARCHIVE_CONFIG.recentGapDays);
-  const missingRecent: string[] = [];
+): { completeFrom: string | null; doneDates: number; missingDates: string[] } {
+  const missingDates: string[] = [];
   let completeFrom: string | null = null;
-  for (let d = addDays(today, -1); d >= ARCHIVE_CONFIG.backfillStart; d = addDays(d, -1)) {
+  /* Days older than the oldest archived one are not gaps: history simply starts there. */
+  const oldest = [...done].reduce((min, d) => (d < min ? d : min), today);
+  const floor = oldest > ARCHIVE_CONFIG.backfillStart ? oldest : ARCHIVE_CONFIG.backfillStart;
+  for (let d = addDays(today, -1); d >= floor; d = addDays(d, -1)) {
     if (done.has(d)) completeFrom = d;
-    else if (d >= toleratedFrom) missingRecent.push(d);
+    else if (missingDates.length < ARCHIVE_CONFIG.maxMissingDates) missingDates.push(d);
     else break;
   }
-  return { completeFrom, doneDates: done.size, missingRecent };
+  return { completeFrom, doneDates: done.size, missingDates };
 }
