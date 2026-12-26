@@ -38,6 +38,15 @@ export interface AcquiredOfficialResults {
   value: OfficialMeetingResults;
   method: string;
   diagnostics: unknown;
+  /*
+   * The city results page itself, when read deterministically, so the
+   * value-model archive can take its time/ganyan/gate columns from the
+   * same page (no second request).
+   */
+  page?: {
+    html: string;
+    cityId: number | null;
+  };
 }
 
 
@@ -390,6 +399,16 @@ export async function acquireOfficialResults(
 
       method:
         `${deterministic.acquired.stage}:TJK_CITY_RESULTS`,
+
+      page: {
+        html:
+          deterministic.acquired.html,
+
+        cityId:
+          discovered.cityId
+            ? Number(discovered.cityId)
+            : null
+      },
 
       diagnostics: {
         cityId:

@@ -3,6 +3,10 @@ import type {
 } from "../env";
 
 import {
+  archiveFromResultsPage
+} from "../value-model/archive-service";
+
+import {
   acquireOfficialResults
 } from "./acquisition";
 
@@ -51,6 +55,7 @@ interface ResultStages {
   expertPriorRebuild: ResultStage;
   advancedEvaluation: ResultStage;
   couponEvaluation: ResultStage;
+  archive: ResultStage;
 }
 
 
@@ -100,6 +105,9 @@ function createInitialStages():
       skippedStage(),
 
     couponEvaluation:
+      skippedStage(),
+
+    archive:
       skippedStage()
   };
 }
@@ -461,6 +469,29 @@ export async function ingestOfficialResults(
           () =>
             evaluateCouponStrategies(
               env
+            )
+        );
+    }
+
+    /*
+     * Value-model archive from the same page (independent of labels).
+     * A failure here never fails the official result run.
+     */
+    const page =
+      acquired.page;
+
+    if (
+      page?.cityId
+    ) {
+      stages.archive =
+        await runOptionalStage(
+          "archive_from_results",
+          () =>
+            archiveFromResultsPage(
+              env,
+              input.raceDate,
+              page.cityId as number,
+              page.html
             )
         );
     }
