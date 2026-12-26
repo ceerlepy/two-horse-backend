@@ -22,6 +22,7 @@ import { getHistory } from "../history/service";
 import { refreshHorseForms, getRaceForm } from "../form/service";
 import { refreshFieldSignalsIfDue } from "../field/service";
 import { generateSixFoldCoupons, generateFiveFoldCoupons } from "../coupons/service";
+import { withCouponWindows } from "../coupons/capture";
 import { adminAuthFailure } from "./auth";
 import { logger } from "../observability/logger";
 import { systemDiagnosticResponse } from "./system-diagnostics";
@@ -189,7 +190,7 @@ export async function route(request:Request,env:Env,ctx:ExecutionContext):Promis
   const meetings=attachValues(scored,await loadValuesWithFallback(env,winModel,turkeyDate(),scored).catch(()=>({status:"unavailable",byRunner:new Map()})));
   if(meetings.length===0) ctx.waitUntil(refreshProgramIfDue(env).catch(console.error));
   else { ctx.waitUntil(refreshProgramIfDue(env).catch(console.error)); ctx.waitUntil(refreshExpertsIfDue(env).catch(console.error)); }
-  const publicMeetings=markAgfPending(toPublicMeetings(meetings,session.tier));
+  const publicMeetings=markAgfPending(toPublicMeetings(withCouponWindows(meetings),session.tier));
   // Tomorrow's card (display only, no scores) once today's last race has started.
   // Early expert pick counts ride along (tier-gated like expertConsensus).
   const storedNextDay=await nextDayForToday(env,meetings).catch(()=>null);
