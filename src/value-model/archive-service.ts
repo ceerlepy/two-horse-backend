@@ -27,9 +27,19 @@ export const ARCHIVE_CONFIG = {
    * used to be skipped for good, and one skipped date leaves the archive
    * incomplete, which pauses the value model's daily predictions (and the
    * features the single model reads). TJK 429s on 17-18 Dec 2026 did that.
-   * TJK's 429 asks for a 30-minute wait; 6 hours stays well clear of it.
+   * TJK's 429 asks for a 30-minute wait. Since 17 Dec 2026 TJK refuses
+   * dated pages to us outright, so retrying every 6 hours only repeated
+   * the same refused request four times a day; once a day is enough to
+   * notice when access returns.
    */
-  exhaustedRetryHours: 6,
+  exhaustedRetryHours: 24,
+  /*
+   * Archive dates that may be missing while the value model still
+   * predicts. Measured on 815 live races (5 Oct-16 Dec 2026): the single
+   * model without any archive feature lost 0.0156 log-loss against full
+   * features, most of its edge over AGF (0.0209).
+   */
+  maxMissingDates: 14,
   fetchTimeoutMs: 30_000,
   retentionDays: 800,
   revision: 2
@@ -196,15 +206,36 @@ export async function refreshResultArchive(env: Env): Promise<{ archived: string
   return { archived, failed };
 }
 
-/* Oldest date from which the archive is complete up to yesterday. */
-export async function archiveCoverage(env: Env, today = turkeyDate()): Promise<{ completeFrom: string | null; doneDates: number }> {
+/*
+ * Oldest date from which the archive covers every day up to yesterday,
+ * allowing at most `maxMissingDates` missing days. A missing day only
+ * leaves the runs of that day out of later features; refusing to predict
+ * at all left the single model without any archive feature (TJK refused
+ * dated pages from 17 Dec 2026, no predictions from 19 Dec). The missing
+ * days are reported, so the gap stays visible in diagnostics.
+ */
+export async function archiveCoverage(
+  env: Env, today = turkeyDate()
+): Promise<{ completeFrom: string | null; doneDates: number; missingDates: string[] }> {
   const rows = await env.DB.prepare(`
     SELECT race_date FROM result_archive_dates WHERE status='done' ORDER BY race_date DESC
   `).all<any>();
   const done = new Set((rows.results ?? []).map((r: any) => String(r.race_date)));
-  let d = addDays(today, -1);
-  if (!done.has(d)) d = addDays(d, -1);   // yesterday is only archived after 06:00
+  return coverageFrom(done, today);
+}
+
+export function coverageFrom(
+  done: Set<string>, today: string
+): { completeFrom: string | null; doneDates: number; missingDates: string[] } {
+  const missingDates: string[] = [];
   let completeFrom: string | null = null;
-  while (done.has(d)) { completeFrom = d; d = addDays(d, -1); }
-  return { completeFrom, doneDates: done.size };
+  /* Days older than the oldest archived one are not gaps: history simply starts there. */
+  const oldest = [...done].reduce((min, d) => (d < min ? d : min), today);
+  const floor = oldest > ARCHIVE_CONFIG.backfillStart ? oldest : ARCHIVE_CONFIG.backfillStart;
+  for (let d = addDays(today, -1); d >= floor; d = addDays(d, -1)) {
+    if (done.has(d)) completeFrom = d;
+    else if (missingDates.length < ARCHIVE_CONFIG.maxMissingDates) missingDates.push(d);
+    else break;
+  }
+  return { completeFrom, doneDates: done.size, missingDates };
 }

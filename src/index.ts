@@ -63,10 +63,6 @@ import {
 } from "./coupons/calibration";
 
 import {
-  refreshHorseForms
-} from "./form/service";
-
-import {
   captureCouponSnapshotsDue
 } from "./coupons/capture";
 
@@ -191,14 +187,13 @@ async function runScheduledPipeline(
       )
   );
 
-  await observed(
-    env,
-    "form.refresh",
-    () =>
-      refreshHorseForms(
-        env
-      )
-  );
+  /*
+   * No "form.refresh" step: horse pages (AtKosuBilgileri) are no longer
+   * fetched from TJK on a schedule. "Son yarışlar" is rebuilt from our own
+   * results archive and tracked races (src/form/local-history.ts), which
+   * already hold the same runs, and TJK forbids automated access
+   * (robots.txt, Dec 2026). refreshHorseForms stays for a manual run.
+   */
 
   await observed(
     env,
